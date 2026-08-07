@@ -4,7 +4,16 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { searchTracks, type Track } from "@/lib/music.functions";
 import { useYouTubePlayer } from "@/hooks/use-youtube-player";
+import { useLocalPlayer } from "@/hooks/use-local-player";
 import { cn } from "@/lib/utils";
+
+declare global {
+  interface Window {
+    electronAPI?: {
+      pickLocalFiles: () => Promise<Track[]>;
+    };
+  }
+}
 
 export const Route = createFileRoute("/")({
   component: PlayerPage,
@@ -172,11 +181,20 @@ function PlayerPage() {
 
   const current: Track | undefined = queue[index];
 
+  // Two playback engines running side by side. Only one is ever actually
+  // audible at a time — we pause the inactive one whenever the track changes.
+  const advanceRef = useRef<(dir: 1 | -1) => void>(() => {});
+  const yt = useYouTubePlayer({ onEnded: () => advanceRef.current(1) });
+  const local = useLocalPlayer({ onEnded: () => advanceRef.current(1) });
+
+  const activePlayer = current?.source === "local" ? local : yt;
+  const engineFor = (t: Track) => (t.source === "local" ? local : yt);
+
   const advance = (dir: 1 | -1) => {
     if (queue.length === 0) return;
     if (repeat === "one") {
-      yt.seek(0);
-      yt.play();
+      activePlayer.seek(0);
+      activePlayer.play();
       return;
     }
     if (shuffle && queue.length > 1) {
@@ -192,18 +210,24 @@ function PlayerPage() {
       return next;
     });
   };
-
-  const yt = useYouTubePlayer({
-    onEnded: () => advance(1),
-  });
+  advanceRef.current = advance;
 
   const lastLoadedRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!yt.ready || !current) return;
+    if (!current) return;
     if (lastLoadedRef.current === current.id) return;
-    lastLoadedRef.current = current.id;
-    yt.load(current.id);
-  }, [yt.ready, current, yt]);
+
+    if (current.source === "local" && current.filePath) {
+      lastLoadedRef.current = current.id;
+      yt.pause();
+      local.load(current.filePath);
+    } else if (current.source === "youtube") {
+      if (!yt.ready) return; // wait for the hidden YouTube iframe API to finish loading
+      lastLoadedRef.current = current.id;
+      local.pause();
+      yt.load(current.id);
+    }
+  }, [current, yt.ready, yt, local]);
 
   const search = useServerFn(searchTracks);
   const searchMut = useMutation({
@@ -230,7 +254,7 @@ function PlayerPage() {
       }
     }
     setMenuOpen(false);
-    setTimeout(() => yt.play(), 100);
+    setTimeout(() => engineFor(t).play(), 150);
   };
 
   const addToQueue = (t: Track) => {
@@ -238,9 +262,23 @@ function PlayerPage() {
     setQueue((q) => [...q, t]);
   };
 
-  const totalDuration = yt.duration || current?.duration || 0;
+  const pickLocalFiles = async () => {
+    if (!window.electronAPI) {
+      alert("Local file picking only works inside the desktop app.");
+      return;
+    }
+    const tracks = await window.electronAPI.pickLocalFiles();
+    if (tracks.length === 0) return;
+    setQueue((q) => [...q, ...tracks.filter((t) => !q.some((qq) => qq.id === t.id))]);
+    if (!current) {
+      setIndex(queue.length);
+      setTimeout(() => engineFor(tracks[0]).play(), 150);
+    }
+  };
+
+  const totalDuration = activePlayer.duration || current?.duration || 0;
   const progressPct =
-    totalDuration > 0 ? Math.min(100, (yt.currentTime / totalDuration) * 100) : 0;
+    totalDuration > 0 ? Math.min(100, (activePlayer.currentTime / totalDuration) * 100) : 0;
 
   const toggleFav = (id: string) =>
     setFavorites((f) => ({ ...f, [id]: !f[id] }));
@@ -270,6 +308,15 @@ function PlayerPage() {
             </button>
           ))}
         </div>
+
+        {source === "local" && (
+          <button
+            onClick={pickLocalFiles}
+            className="mb-2 w-full border-2 border-ink bg-[color:var(--blue)] px-2 py-1 font-display text-[8px] uppercase tracking-wider text-ink shadow-pixel-sm active:translate-x-[2px] active:translate-y-[2px] active:shadow-none"
+          >
+            + add songs from this computer
+          </button>
+        )}
 
         {/* Compact widget */}
         <div className="border-2 border-ink bg-cream shadow-pixel">
@@ -308,7 +355,8 @@ function PlayerPage() {
                 onSelect={(i) => {
                   setIndex(i);
                   setMenuOpen(false);
-                  setTimeout(() => yt.play(), 80);
+                  const t = queue[i];
+                  if (t) setTimeout(() => engineFor(t).play(), 150);
                 }}
                 onClose={() => setMenuOpen(false)}
               />
@@ -321,11 +369,11 @@ function PlayerPage() {
               <ThinProgress
                 value={progressPct}
                 onChange={(pct) => {
-                  if (totalDuration > 0) yt.seek((pct / 100) * totalDuration);
+                  if (totalDuration > 0) activePlayer.seek((pct / 100) * totalDuration);
                 }}
               />
               <div className="mt-1 flex justify-between font-cute text-[10px] text-ink/70">
-                <span>{fmt(yt.currentTime)}</span>
+                <span>{fmt(activePlayer.currentTime)}</span>
                 <span>{fmt(totalDuration)}</span>
               </div>
             </div>
@@ -349,11 +397,13 @@ function PlayerPage() {
               </PixelBtn>
 
               <button
-                aria-label={yt.isPlaying ? "Pause" : "Play"}
-                onClick={() => (yt.isPlaying ? yt.pause() : yt.play())}
+                aria-label={activePlayer.isPlaying ? "Pause" : "Play"}
+                onClick={() =>
+                  activePlayer.isPlaying ? activePlayer.pause() : activePlayer.play()
+                }
                 className="grid h-10 w-10 place-items-center border-2 border-ink bg-[color:var(--pink-deep)] text-ink shadow-pixel-sm active:translate-x-[2px] active:translate-y-[2px] active:shadow-none"
               >
-                {yt.isPlaying ? (
+                {activePlayer.isPlaying ? (
                   <PxPause className="h-5 w-5" />
                 ) : (
                   <PxPlay className="h-5 w-5" />
@@ -401,7 +451,7 @@ function PlayerPage() {
                 <PxHeartMini
                   className={cn(
                     "h-3 w-3",
-                    yt.isPlaying &&
+                    activePlayer.isPlaying &&
                       current &&
                       favorites[current.id] &&
                       "animate-heartbeat",
@@ -415,8 +465,8 @@ function PlayerPage() {
                   type="range"
                   min={0}
                   max={100}
-                  value={yt.volume}
-                  onChange={(e) => yt.setVolume(Number(e.target.value))}
+                  value={activePlayer.volume}
+                  onChange={(e) => activePlayer.setVolume(Number(e.target.value))}
                   className="pixel-range flex-1"
                 />
               </div>
@@ -425,7 +475,7 @@ function PlayerPage() {
 
           {/* Status bar */}
           <div className="flex items-center justify-between border-t-2 border-ink bg-[color:var(--titlebar)] px-2 py-1 font-cute text-[10px] text-ink">
-            <span>{yt.isPlaying ? "▶ playing" : "■ stopped"}</span>
+            <span>{activePlayer.isPlaying ? "▶ playing" : "■ stopped"}</span>
             <span>q:{queue.length}</span>
             <span>♡ v1</span>
           </div>
@@ -453,7 +503,7 @@ function NowPlayingCard({ current }: { current?: Track }) {
       {/* Album art with double pixel frame */}
       <div className="relative border-2 border-ink bg-white p-1 shadow-pixel-sm">
         <div className="relative aspect-square w-[220px] border-2 border-ink bg-black">
-          {current ? (
+          {current && current.thumbnail ? (
             <>
               <img
                 src={current.thumbnail}
@@ -472,6 +522,13 @@ function NowPlayingCard({ current }: { current?: Track }) {
                 <PxStar className="h-2 w-2" />
               </span>
             </>
+          ) : current ? (
+            <div className="grid h-full w-full place-items-center bg-[color:var(--pink)] text-center font-cute text-sm text-ink/70">
+              <div>
+                <div className="text-2xl">♪</div>
+                <div>no cover art</div>
+              </div>
+            </div>
           ) : (
             <div className="grid h-full w-full place-items-center bg-[color:var(--pink)] text-center font-cute text-sm text-ink/70">
               <div>
@@ -577,9 +634,9 @@ function MenuPanel(props: {
                   className="flex items-center gap-2 border-2 border-ink bg-white p-1.5"
                 >
                   <img
-                    src={t.thumbnail}
+                    src={t.thumbnail || undefined}
                     alt=""
-                    className="h-9 w-9 border-2 border-ink object-cover"
+                    className="h-9 w-9 border-2 border-ink bg-[color:var(--pink)] object-cover"
                     style={{ imageRendering: "auto" }}
                     referrerPolicy="no-referrer"
                   />
@@ -628,9 +685,9 @@ function MenuPanel(props: {
                   )}
                 >
                   <img
-                    src={t.thumbnail}
+                    src={t.thumbnail || undefined}
                     alt=""
-                    className="h-9 w-9 border-2 border-ink object-cover"
+                    className="h-9 w-9 border-2 border-ink bg-[color:var(--pink)] object-cover"
                     style={{ imageRendering: "auto" }}
                     referrerPolicy="no-referrer"
                   />

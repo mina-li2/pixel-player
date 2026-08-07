@@ -2,12 +2,14 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
 export type Track = {
-  id: string; // YouTube video id
+  id: string; // YouTube video id, "local:<filePath>", or Spotify track id
   title: string;
   artist: string;
   duration: number;
   thumbnail: string; // album art (iTunes if found, else YouTube)
   album?: string;
+  source: "youtube" | "local" | "spotify";
+  filePath?: string; // only set for source: "local"
 };
 
 const PIPED_INSTANCES = [
@@ -117,6 +119,7 @@ export const searchTracks = createServerFn({ method: "GET" })
       if (!id) continue;
       raw.push({
         id,
+        source: "youtube",
         title: String(it.title ?? "Untitled"),
         artist: String(it.uploaderName ?? "Unknown").replace(/\s*-\s*Topic$/i, ""),
         duration: Number(it.duration ?? 0),

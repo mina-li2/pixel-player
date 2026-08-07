@@ -4,7 +4,10 @@
   "sideEffects": false,
   "type": "module",
   "main": "electron/main.cjs",
-  "trustedDependencies": ["electron", "electron-builder"],
+  "trustedDependencies": [
+    "electron",
+    "electron-builder"
+  ],
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
@@ -21,7 +24,11 @@
     "directories": {
       "output": "release"
     },
-    "files": ["dist/**/*", "electron/**/*", "package.json"],
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
     "mac": {
       "icon": "electron/icon.icns"
     },
@@ -84,7 +91,8 @@
     "tw-animate-css": "^1.3.4",
     "vaul": "^1.1.2",
     "vite-tsconfig-paths": "^6.0.2",
-    "zod": "^3.24.2"
+    "zod": "^3.24.2",
+    "music-metadata": "^9.0.1"
   },
   "devDependencies": {
     "@eslint/js": "^9.32.0",

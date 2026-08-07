@@ -38,3 +38,5 @@ release/
 .env
 .env.local
 .env.*.local
+
+electron/spotify-config.cjs
