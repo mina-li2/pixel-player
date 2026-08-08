@@ -5,12 +5,17 @@ import { useMutation } from "@tanstack/react-query";
 import { searchTracks, type Track } from "@/lib/music.functions";
 import { useYouTubePlayer } from "@/hooks/use-youtube-player";
 import { useLocalPlayer } from "@/hooks/use-local-player";
+import { useSpotifyPlayer } from "@/hooks/use-spotify-player";
+import { searchSpotify, isSpotifyConnected } from "@/lib/spotify";
 import { cn } from "@/lib/utils";
 
 declare global {
   interface Window {
     electronAPI?: {
       pickLocalFiles: () => Promise<Track[]>;
+      spotifyLogin: () => Promise<{ success: boolean; accessToken: string }>;
+      spotifyGetToken: () => Promise<string | null>;
+      spotifyLogout: () => Promise<boolean>;
     };
   }
 }
@@ -178,17 +183,39 @@ function PlayerPage() {
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState<"off" | "all" | "one">("off");
   const [source, setSource] = useState<Source>("youtube");
+  const [spotifyConnected, setSpotifyConnected] = useState(false);
+
+  useEffect(() => {
+    isSpotifyConnected().then(setSpotifyConnected);
+  }, []);
+
+  const connectSpotify = async () => {
+    if (!window.electronAPI?.spotifyLogin) {
+      alert("Spotify login only works inside the desktop app.");
+      return;
+    }
+    try {
+      await window.electronAPI.spotifyLogin();
+      setSpotifyConnected(true);
+    } catch (e) {
+      console.error(e);
+      alert("Spotify login failed — check the console for details.");
+    }
+  };
 
   const current: Track | undefined = queue[index];
 
-  // Two playback engines running side by side. Only one is ever actually
-  // audible at a time — we pause the inactive one whenever the track changes.
+  // Three playback engines running side by side. Only one is ever actually
+  // audible at a time — we pause the inactive ones whenever the track changes.
   const advanceRef = useRef<(dir: 1 | -1) => void>(() => {});
   const yt = useYouTubePlayer({ onEnded: () => advanceRef.current(1) });
   const local = useLocalPlayer({ onEnded: () => advanceRef.current(1) });
+  const spotify = useSpotifyPlayer({ onEnded: () => advanceRef.current(1) });
 
-  const activePlayer = current?.source === "local" ? local : yt;
-  const engineFor = (t: Track) => (t.source === "local" ? local : yt);
+  const activePlayer =
+    current?.source === "local" ? local : current?.source === "spotify" ? spotify : yt;
+  const engineFor = (t: Track) =>
+    t.source === "local" ? local : t.source === "spotify" ? spotify : yt;
 
   const advance = (dir: 1 | -1) => {
     if (queue.length === 0) return;
@@ -220,23 +247,35 @@ function PlayerPage() {
     if (current.source === "local" && current.filePath) {
       lastLoadedRef.current = current.id;
       yt.pause();
+      spotify.pause();
       local.load(current.filePath);
     } else if (current.source === "youtube") {
       if (!yt.ready) return; // wait for the hidden YouTube iframe API to finish loading
       lastLoadedRef.current = current.id;
       local.pause();
+      spotify.pause();
       yt.load(current.id);
+    } else if (current.source === "spotify") {
+      if (!spotify.ready) return; // wait for the Spotify SDK device to connect
+      lastLoadedRef.current = current.id;
+      local.pause();
+      yt.pause();
+      spotify.load(current.id);
     }
-  }, [current, yt.ready, yt, local]);
+  }, [current, yt.ready, spotify.ready, yt, local, spotify]);
 
   const search = useServerFn(searchTracks);
   const searchMut = useMutation({
-    mutationFn: async (q: string) => search({ data: { q } }),
+    mutationFn: async (q: string) => {
+      if (source === "spotify") return searchSpotify(q);
+      return search({ data: { q } });
+    },
   });
 
   const onSearch = (e: React.FormEvent) => {
     e.preventDefault();
     if (query.trim().length === 0) return;
+    if (source === "local") return; // local tab uses the "add songs" button instead
     searchMut.mutate(query.trim());
   };
 
@@ -254,7 +293,11 @@ function PlayerPage() {
       }
     }
     setMenuOpen(false);
-    setTimeout(() => engineFor(t).play(), 150);
+    // Spotify's load() already starts playback via a Web API call, so no
+    // separate play() is needed (and calling it too early can race the load).
+    if (t.source !== "spotify") {
+      setTimeout(() => engineFor(t).play(), 150);
+    }
   };
 
   const addToQueue = (t: Track) => {
@@ -318,6 +361,15 @@ function PlayerPage() {
           </button>
         )}
 
+        {source === "spotify" && !spotifyConnected && (
+          <button
+            onClick={connectSpotify}
+            className="mb-2 w-full border-2 border-ink bg-[color:var(--mint)] px-2 py-1 font-display text-[8px] uppercase tracking-wider text-ink shadow-pixel-sm active:translate-x-[2px] active:translate-y-[2px] active:shadow-none"
+          >
+            connect spotify premium
+          </button>
+        )}
+
         {/* Compact widget */}
         <div className="border-2 border-ink bg-cream shadow-pixel">
           {/* Title bar */}
@@ -356,7 +408,9 @@ function PlayerPage() {
                   setIndex(i);
                   setMenuOpen(false);
                   const t = queue[i];
-                  if (t) setTimeout(() => engineFor(t).play(), 150);
+                  if (t && t.source !== "spotify") {
+                    setTimeout(() => engineFor(t).play(), 150);
+                  }
                 }}
                 onClose={() => setMenuOpen(false)}
               />
